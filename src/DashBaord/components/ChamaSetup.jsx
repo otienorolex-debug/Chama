@@ -64,11 +64,13 @@ export default function ChamaSetup({ onCreate }) {
             setGroup({ ...group, frequency: event.target.value })
           }
         >
-          {["Daily","Weekly", "Biweekly", "Monthly","Yearly"].map((frequency) => (
-            <MenuItem key={frequency} value={frequency}>
-              {frequency}
-            </MenuItem>
-          ))}
+          {["Daily", "Weekly", "Biweekly", "Monthly", "Yearly"].map(
+            (frequency) => (
+              <MenuItem key={frequency} value={frequency}>
+                {frequency}
+              </MenuItem>
+            ),
+          )}
         </TextField>
         <Button type="submit" variant="contained" disabled={saving}>
           {saving ? "Creating..." : "Create chama"}

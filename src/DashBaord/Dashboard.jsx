@@ -1,581 +1,576 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Alert,
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Container,
+  IconButton,
+  Stack,
+  Tooltip,
+  Typography,
+} from "@mui/material";
+import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
+import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
+import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
+import { getFunctions, httpsCallable } from "firebase/functions";
+import {
+  addDoc,
+  collection,
+  collectionGroup,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  where,
+} from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
-import PaystackPop from "@paystack/inline-js";
 import { useAuth } from "../Context/useAuth";
+import { db } from "../Firebase";
+import ChamaSetup from "./components/ChamaSetup";
+import ContributionsPanel from "./components/ContributionsPanel";
+import MembersPanel from "./components/MembersPanel";
+import PaystackPayment from "./components/PaystackPayment";
+import PayoutCard from "./components/PayoutCard";
+import SummaryCards from "./components/SummaryCards";
+import { getContributionTotals } from "./dashboardMetrics";
 
-const PAYSTACK_PUBLIC_KEY = import.meta.env.VITE_PAYSTACK_PUBLIC_KEY ?? "";
+const functions = getFunctions(undefined, "us-central1");
+const EMPTY_LIST = [];
+const localDemoMode = import.meta.env.DEV;
+const paystackTestMode =
+  !localDemoMode &&
+  import.meta.env.VITE_PAYSTACK_PUBLIC_KEY?.startsWith("pk_test_");
 
-export default function Dashboard() {
+export default function Dashboard({ darkMode, onToggleTheme }) {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
+  const normalizedEmail = (user.email ?? "").trim().toLowerCase();
+  const [ownedChamas, setOwnedChamas] = useState([]);
+  const [memberships, setMemberships] = useState([]);
+  const [adminLoaded, setAdminLoaded] = useState(false);
+  const [membershipsLoaded, setMembershipsLoaded] = useState(false);
+  const [chamaState, setChamaState] = useState({ id: null, data: null });
+  const [membersState, setMembersState] = useState({
+    chamaId: null,
+    members: [],
+  });
+  const [paymentsState, setPaymentsState] = useState({
+    chamaId: null,
+    cycle: null,
+    payments: [],
+  });
+  const [notice, setNotice] = useState(null);
+  const [payoutLoading, setPayoutLoading] = useState(false);
+  const [logoutLoading, setLogoutLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [payingMemberId, setPayingMemberId] = useState("");
+  const [demoPayments, setDemoPayments] = useState([]);
 
-  // UI & Chama State
-  const [darkMode, setDarkMode] = useState(false);
-  const [banner, setBanner] = useState(null);
-  const [chamaName] = useState("UMOJA");
-  const [cycle, setCycle] = useState(1);
-  const contributionTarget = 50;
-  const [paying, setPaying] = useState(false);
-  const referenceCounter = useRef(0);
+  const activeMembership = memberships[0];
+  const activeChamaId = ownedChamas[0]?.id ?? activeMembership?.chamaId ?? null;
+  const chama = chamaState.id === activeChamaId ? chamaState.data : null;
+  const members =
+    membersState.chamaId === activeChamaId ? membersState.members : EMPTY_LIST;
+  const payingMember =
+    members.find((member) => member.id === payingMemberId) ??
+    members[0] ??
+    null;
+  const isAdmin = chama?.adminUid === user.uid;
+  const memberId = isAdmin ? null : activeMembership?.memberId;
+  const cycle = Number(chama?.currentCycle ?? 1);
+  const firestorePayments =
+    paymentsState.chamaId === activeChamaId && paymentsState.cycle === cycle
+      ? paymentsState.payments
+      : EMPTY_LIST;
+  const payments = useMemo(() => {
+    if (!localDemoMode) return firestorePayments;
+    return [
+      ...firestorePayments,
+      ...demoPayments.filter(
+        (payment) =>
+          payment.chamaId === activeChamaId && payment.cycle === cycle,
+      ),
+    ];
+  }, [activeChamaId, cycle, demoPayments, firestorePayments]);
+  const contributionAmount = Number(chama?.contributionAmount ?? 0);
 
-  const [members, setMembers] = useState([
-    {
-      id: "1",
-      name: user?.displayName || "Chama Member",
-      email: user?.email || "member@chamatrack.co.ke",
-      paid: 0,
-    },
-  ]);
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(collection(db, "chamas"), where("adminUid", "==", user.uid)),
+      (snapshot) => {
+        setOwnedChamas(
+          snapshot.docs.map((chamaDoc) => ({
+            ...chamaDoc.data(),
+            id: chamaDoc.id,
+          })),
+        );
+        setAdminLoaded(true);
+      },
+      (error) => {
+        setNotice({ type: "error", text: error.message });
+        setAdminLoaded(true);
+      },
+    );
+    return unsubscribe;
+  }, [user.uid]);
 
-  const [contributions, setContributions] = useState([]);
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(
+        collectionGroup(db, "members"),
+        where("email", "==", normalizedEmail),
+      ),
+      (snapshot) => {
+        setMemberships(
+          snapshot.docs.map((memberDoc) => ({
+            ...memberDoc.data(),
+            memberId: memberDoc.id,
+            chamaId: memberDoc.ref.parent.parent.id,
+          })),
+        );
+        setMembershipsLoaded(true);
+      },
+      (error) => {
+        setNotice({ type: "error", text: error.message });
+        setMembershipsLoaded(true);
+      },
+    );
+    return unsubscribe;
+  }, [normalizedEmail]);
 
-  // Payment Form State
-  const [selectedMemberId, setSelectedMemberId] = useState("1");
-  const [phone, setPhone] = useState("");
-  const [amount, setAmount] = useState("50");
+  useEffect(() => {
+    if (!activeChamaId) return undefined;
+    const unsubscribe = onSnapshot(
+      doc(db, "chamas", activeChamaId),
+      (snapshot) => {
+        setChamaState({
+          id: activeChamaId,
+          data: snapshot.exists()
+            ? { ...snapshot.data(), id: snapshot.id }
+            : null,
+        });
+      },
+      (error) => {
+        setNotice({ type: "error", text: error.message });
+        setChamaState({ id: activeChamaId, data: null });
+      },
+    );
+    return unsubscribe;
+  }, [activeChamaId]);
 
-  const selectedMember =
-    members.find((m) => m.id === selectedMemberId) || members[0];
+  useEffect(() => {
+    if (!chama || !activeChamaId) return undefined;
 
-  // Derived Totals
-  const totalConfirmed = members.reduce(
-    (sum, member) => sum + Number(member.paid || 0),
-    0,
+    const membersCollection = collection(
+      db,
+      "chamas",
+      activeChamaId,
+      "members",
+    );
+    const membersQuery = isAdmin
+      ? query(membersCollection, orderBy("createdAt", "asc"))
+      : doc(membersCollection, memberId ?? normalizedEmail);
+
+    const unsubscribe = onSnapshot(
+      membersQuery,
+      (snapshot) => {
+        if (isAdmin) {
+          setMembersState({
+            chamaId: activeChamaId,
+            members: snapshot.docs.map((memberDoc) => ({
+              ...memberDoc.data(),
+              id: memberDoc.id,
+            })),
+          });
+        } else {
+          setMembersState({
+            chamaId: activeChamaId,
+            members: snapshot.exists()
+              ? [{ ...snapshot.data(), id: snapshot.id }]
+              : [],
+          });
+        }
+      },
+      (error) => setNotice({ type: "error", text: error.message }),
+    );
+    return unsubscribe;
+  }, [activeChamaId, chama, isAdmin, memberId, normalizedEmail]);
+
+  useEffect(() => {
+    if (!chama || !activeChamaId) return undefined;
+
+    const paymentsCollection = collection(
+      db,
+      "chamas",
+      activeChamaId,
+      "payments",
+    );
+    const paymentsQuery = isAdmin
+      ? query(paymentsCollection, where("cycle", "==", cycle))
+      : query(
+          paymentsCollection,
+          where("memberEmail", "==", normalizedEmail),
+          where("cycle", "==", cycle),
+        );
+
+    const unsubscribe = onSnapshot(
+      paymentsQuery,
+      (snapshot) =>
+        setPaymentsState({
+          chamaId: activeChamaId,
+          cycle,
+          payments: snapshot.docs.map((paymentDoc) => ({
+            ...paymentDoc.data(),
+            id: paymentDoc.id,
+          })),
+        }),
+      (error) => setNotice({ type: "error", text: error.message }),
+    );
+    return unsubscribe;
+  }, [activeChamaId, chama, cycle, isAdmin, normalizedEmail]);
+
+  const paidByMember = useMemo(
+    () => getContributionTotals(payments),
+    [payments],
   );
-  const totalOwed = members.reduce(
-    (sum, member) =>
-      sum + Math.max(0, contributionTarget - Number(member.paid || 0)),
-    0,
+  const totals = useMemo(
+    () => ({
+      confirmed: payments.reduce(
+        (sum, payment) =>
+          sum + (payment.status === "confirmed" ? Number(payment.amount) : 0),
+        0,
+      ),
+      owed: members.reduce(
+        (sum, member) =>
+          sum +
+          Math.max(0, contributionAmount - (paidByMember[member.id] ?? 0)),
+        0,
+      ),
+    }),
+    [contributionAmount, members, paidByMember, payments],
   );
-  const selectedOutstanding = Math.max(
-    0,
-    contributionTarget - Number(selectedMember?.paid || 0),
-  );
-  const canPayOut = members.length > 0 && totalOwed === 0;
+  const myPaid = memberId ? (paidByMember[memberId] ?? 0) : 0;
+  const recipient = members.length
+    ? members[Number(chama?.payoutIndex ?? 0) % members.length]
+    : null;
+  const readyToPayout =
+    isAdmin &&
+    members.length > 0 &&
+    members.every(
+      (member) => (paidByMember[member.id] ?? 0) >= contributionAmount,
+    );
+  const loading =
+    !adminLoaded ||
+    !membershipsLoaded ||
+    (Boolean(activeChamaId) && chamaState.id !== activeChamaId);
 
-  const handlePaystackMpesa = (event) => {
-    event.preventDefault();
-
-    if (!PAYSTACK_PUBLIC_KEY) {
-      setBanner({
-        type: "error",
-        text: "Set VITE_PAYSTACK_PUBLIC_KEY in .env.local before starting a payment.",
-      });
-      return;
-    }
-
-    if (!selectedMember) {
-      setBanner({ type: "error", text: "Select a member before paying." });
-      return;
-    }
-
-    const digits = phone.replace(/\D/g, "");
-    const formattedPhone = digits.startsWith("0")
-      ? `254${digits.slice(1)}`
-      : digits.startsWith("254")
-        ? digits
-        : /^[17]/.test(digits)
-          ? `254${digits}`
-          : "";
-    const numericAmount = Number(amount);
-
-    if (!/^254\d{9}$/.test(formattedPhone)) {
-      setBanner({ type: "error", text: "Enter a valid Kenyan mobile number." });
-      return;
-    }
-    if (
-      !Number.isFinite(numericAmount) ||
-      numericAmount <= 0 ||
-      numericAmount > selectedOutstanding
-    ) {
-      setBanner({
-        type: "error",
-        text: `Enter an amount between KES 1 and KES ${selectedOutstanding}.`,
-      });
-      return;
-    }
-    if (paying) return;
-
-    const reference = `CHAMA_${cycle}_${Date.now()}_${++referenceCounter.current}`;
-    const [firstName, ...lastNameParts] = selectedMember.name.split(" ");
-    setPaying(true);
-
+  const createChama = async (group) => {
+    setCreating(true);
     try {
-      new PaystackPop().newTransaction({
-        key: PAYSTACK_PUBLIC_KEY,
-        reference,
-        email: selectedMember.email,
-        amount: numericAmount * 100,
-        currency: "KES",
-        channels: ["mobile_money"],
-        phone: formattedPhone,
-        firstName,
-        lastName: lastNameParts.join(" "),
-        onSuccess: (response) => {
-          setPaying(false);
-
-          // Demo totals stay in browser memory; production needs server-side verification.
-          setMembers((prev) =>
-            prev.map((member) =>
-              member.id === selectedMember.id
-                ? { ...member, paid: Number(member.paid || 0) + numericAmount }
-                : member,
-            ),
-          );
-
-          setContributions((prev) => [
-            {
-              id: String(response.reference || reference),
-              memberName: selectedMember.name,
-              amount: numericAmount,
-              reference: response.reference || reference,
-              cycle,
-              time: new Date().toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
-            },
-            ...prev,
-          ]);
-
-          setBanner({
-            type: "success",
-            text: `Paystack reports KES ${numericAmount} as successful. Demo totals updated locally. Ref: ${response.reference || reference}`,
-          });
-        },
-        onCancel: () => {
-          setPaying(false);
-          setBanner({
-            type: "info",
-            text: "Payment popup closed before completion.",
-          });
-        },
-        onError: (error) => {
-          setPaying(false);
-          setBanner({
-            type: "error",
-            text: error.message || "Could not start the Paystack payment.",
-          });
-        },
+      await addDoc(collection(db, "chamas"), {
+        name: group.name.trim(),
+        contributionAmount: group.amount,
+        frequency: group.frequency,
+        adminUid: user.uid,
+        adminEmail: normalizedEmail,
+        currentCycle: 1,
+        payoutIndex: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      setPaying(false);
-      setBanner({
-        type: "error",
-        text: error.message || "Could not open the Paystack payment window.",
-      });
+      setNotice({ type: "error", text: error.message });
+    } finally {
+      setCreating(false);
     }
   };
 
-  const handleMarkCyclePaidOut = () => {
-    if (members.length === 0 || totalOwed > 0) return;
-    setCycle((c) => c + 1);
-    setMembers((prev) => prev.map((m) => ({ ...m, paid: 0 })));
-    setBanner({
-      type: "success",
-      text: `Cycle ${cycle} paid out! Started Cycle ${cycle + 1}.`,
-    });
+  const addMember = async ({ name, email }) => {
+    const memberEmail = email.trim().toLowerCase();
+    const memberRef = doc(db, "chamas", activeChamaId, "members", memberEmail);
+    try {
+      await runTransaction(db, async (transaction) => {
+        const existingMember = await transaction.get(memberRef);
+        if (existingMember.exists()) {
+          throw new Error("A member with this email is already in the chama.");
+        }
+        transaction.set(memberRef, {
+          name: name.trim(),
+          email: memberEmail,
+          createdAt: serverTimestamp(),
+        });
+      });
+      setNotice({
+        type: "success",
+        text: `${name.trim()} was added to ${chama.name}.`,
+      });
+      return true;
+    } catch (error) {
+      setNotice({ type: "error", text: error.message });
+      return false;
+    }
   };
 
-  const handleSignOut = async () => {
+  const recordDemoPayment = (payment) => {
+    setDemoPayments((currentPayments) => [
+      ...currentPayments,
+      {
+        ...payment,
+        id: payment.reference,
+        receipt: "Demo",
+        chamaId: activeChamaId,
+        cycle,
+        status: "confirmed",
+        source: "demo",
+        receivedAt: new Date(),
+      },
+    ]);
+  };
+
+  const markCyclePaidOut = async () => {
+    if (!readyToPayout || payoutLoading) return;
+    if (localDemoMode) {
+      setNotice({
+        type: "info",
+        text: "Payout processing is disabled in local demo mode.",
+      });
+      return;
+    }
+    setPayoutLoading(true);
+    try {
+      await httpsCallable(
+        functions,
+        "markCyclePaidOut",
+      )({
+        chamaId: activeChamaId,
+      });
+      setNotice({
+        type: "success",
+        text: `Cycle ${cycle} was paid out. The next cycle is now open.`,
+      });
+    } catch (error) {
+      setNotice({ type: "error", text: error.message });
+    } finally {
+      setPayoutLoading(false);
+    }
+  };
+
+  const signOut = async () => {
+    setLogoutLoading(true);
     try {
       await logout();
       navigate("/login");
-    } catch {
-      setBanner({
-        type: "error",
-        text: "Could not sign out. Please try again.",
-      });
+    } catch (error) {
+      setNotice({ type: "error", text: error.message });
+    } finally {
+      setLogoutLoading(false);
     }
   };
 
-  const theme = {
-    bg: darkMode ? "#121212" : "#f8f9fa",
-    card: darkMode ? "#1e1e1e" : "#ffffff",
-    text: darkMode ? "#f1f1f1" : "#1a1a1a",
-    muted: darkMode ? "#a0a0a0" : "#666666",
-    border: darkMode ? "#333333" : "#e0e0e0",
-  };
+  if (loading) {
+    return (
+      <Box className="grid min-h-screen place-items-center">
+        <CircularProgress aria-label="Loading chama dashboard" />
+      </Box>
+    );
+  }
+
+  if (!chama) {
+    return (
+      <Container maxWidth="md" className="py-10">
+        {notice && (
+          <Alert severity={notice.type} sx={{ mb: 3 }}>
+            {notice.text}
+          </Alert>
+        )}
+        {creating ? (
+          <Box className="grid min-h-64 place-items-center">
+            <CircularProgress aria-label="Creating chama" />
+          </Box>
+        ) : (
+          <ChamaSetup onCreate={createChama} />
+        )}
+      </Container>
+    );
+  }
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        backgroundColor: theme.bg,
-        color: theme.text,
-        padding: "24px 48px",
-        fontFamily: "sans-serif",
-      }}
-    >
-      {/* Top Bar */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "flex-end",
-          marginBottom: "12px",
-        }}
-      >
-        <button
-          onClick={() => setDarkMode(!darkMode)}
-          style={{
-            padding: "6px 12px",
-            borderRadius: "6px",
-            border: `1px solid ${theme.border}`,
-            background: theme.card,
-            color: theme.text,
-            cursor: "pointer",
-          }}
-        >
-          {darkMode ? "☀️ LIGHT MODE" : "🌙 DARK MODE"}
-        </button>
-      </div>
+    <Box className="min-h-screen" sx={{ bgcolor: "background.default" }}>
+      <Container maxWidth="xl" sx={{ maxWidth: "1280px !important", py: 3 }}>
+        <Stack spacing={2.25}>
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            justifyContent="space-between"
+            alignItems={{ xs: "flex-start", sm: "center" }}
+            spacing={1.5}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Stack direction="row" alignItems="center" spacing={1}>
+                <Typography variant="h4" fontWeight={750} noWrap>
+                  {chama.name}
+                </Typography>
+                <Chip
+                  label={isAdmin ? "Administrator" : "Member"}
+                  color="primary"
+                  size="small"
+                  sx={{ fontWeight: 700 }}
+                />
+              </Stack>
+              <Typography color="text.secondary" variant="body2">
+                {chama.frequency} contributions · Cycle {cycle}
+              </Typography>
+            </Box>
 
-      {/* Header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "16px",
-          flexWrap: "wrap",
-          marginBottom: "20px",
-        }}
-      >
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <h1 style={{ margin: 0, fontSize: "28px" }}>{chamaName}</h1>
-            <span
-              style={{
-                backgroundColor: "#1976d2",
-                color: "#fff",
-                padding: "4px 12px",
-                borderRadius: "16px",
-                fontSize: "12px",
-                fontWeight: "bold",
-              }}
+            <Stack
+              direction="row"
+              alignItems="center"
+              spacing={{ xs: 0.5, sm: 1.5 }}
             >
-              Administrator
-            </span>
-          </div>
-          <p
-            style={{ margin: "4px 0 0", color: theme.muted, fontSize: "14px" }}
-          >
-            Weekly contributions · Cycle {cycle}
-          </p>
-        </div>
-
-        <span
-          style={{
-            marginLeft: "16px",
-            color: "#2e7d32",
-            fontWeight: "bold",
-            fontSize: "14px",
-          }}
-        >
-          {PAYSTACK_PUBLIC_KEY
-            ? "● PAYSTACK TEST MODE"
-            : "● DEMO · PAYSTACK KEY NOT SET"}
-        </span>
-
-        <button
-          onClick={handleSignOut}
-          style={{
-            background: "none",
-            border: "none",
-            color: "#1976d2",
-            fontWeight: "bold",
-            cursor: "pointer",
-          }}
-        >
-          SIGN OUT
-        </button>
-      </div>
-
-      {/* Status Banner */}
-      {banner && (
-        <div
-          style={{
-            padding: "12px 16px",
-            borderRadius: "6px",
-            marginBottom: "20px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            backgroundColor:
-              banner.type === "error"
-                ? "#fdecea"
-                : banner.type === "success"
-                  ? "#edf7ed"
-                  : "#e8f4fd",
-            color:
-              banner.type === "error"
-                ? "#611a15"
-                : banner.type === "success"
-                  ? "#1e4620"
-                  : "#0d3c61",
-          }}
-        >
-          <span>{banner.text}</span>
-          <button
-            onClick={() => setBanner(null)}
-            style={{
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              fontWeight: "bold",
-            }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Top 3 Stat Cards */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-          gap: "16px",
-          marginBottom: "20px",
-        }}
-      >
-        <div
-          style={{
-            background: theme.card,
-            border: `1px solid ${theme.border}`,
-            borderRadius: "8px",
-            padding: "20px",
-          }}
-        >
-          <div style={{ color: theme.muted, fontSize: "14px" }}>Members 👥</div>
-          <div
-            style={{ fontSize: "32px", fontWeight: "bold", marginTop: "8px" }}
-          >
-            {members.length}
-          </div>
-        </div>
-
-        <div
-          style={{
-            background: theme.card,
-            border: `1px solid ${theme.border}`,
-            borderRadius: "8px",
-            padding: "20px",
-          }}
-        >
-          <div style={{ color: theme.muted, fontSize: "14px" }}>
-            Confirmed contributions 💰
-          </div>
-          <div
-            style={{
-              fontSize: "32px",
-              fontWeight: "bold",
-              marginTop: "8px",
-              color: "#2e7d32",
-            }}
-          >
-            {totalConfirmed}
-          </div>
-        </div>
-
-        <div
-          style={{
-            background: theme.card,
-            border: `1px solid ${theme.border}`,
-            borderRadius: "8px",
-            padding: "20px",
-          }}
-        >
-          <div style={{ color: theme.muted, fontSize: "14px" }}>
-            Still owed 📋
-          </div>
-          <div
-            style={{ fontSize: "32px", fontWeight: "bold", marginTop: "8px" }}
-          >
-            {totalOwed}
-          </div>
-        </div>
-      </div>
-
-      {/* Next Payout Banner */}
-      <div
-        style={{
-          background: theme.card,
-          border: `1px solid ${theme.border}`,
-          borderRadius: "8px",
-          padding: "20px",
-          marginBottom: "20px",
-          display: "flex",
-          alignItems: "center",
-          gap: "24px",
-        }}
-      >
-        <div>
-          <div style={{ fontWeight: "bold", fontSize: "16px" }}>
-            Next payout
-          </div>
-          <div
-            style={{ color: theme.muted, fontSize: "14px", marginTop: "4px" }}
-          >
-            {members[0]?.name} is next
-          </div>
-        </div>
-        <button
-          onClick={handleMarkCyclePaidOut}
-          disabled={!canPayOut}
-          style={{
-            padding: "10px 16px",
-            borderRadius: "6px",
-            border: "none",
-            backgroundColor: canPayOut ? "#1976d2" : "#e0e0e0",
-            color: canPayOut ? "#fff" : "#888",
-            fontWeight: "bold",
-            cursor: canPayOut ? "pointer" : "not-allowed",
-          }}
-        >
-          MARK CYCLE PAID OUT
-        </button>
-      </div>
-
-      {/* Paystack M-Pesa Contribution Box */}
-      <div
-        style={{
-          background: theme.card,
-          border: `1px solid ${theme.border}`,
-          borderRadius: "8px",
-          padding: "20px",
-          marginBottom: "20px",
-        }}
-      >
-        <h3 style={{ margin: "0 0 12px" }}>Contribute via M-Pesa (Paystack)</h3>
-        <form
-          onSubmit={handlePaystackMpesa}
-          style={{
-            display: "flex",
-            gap: "12px",
-            flexWrap: "wrap",
-            alignItems: "center",
-          }}
-        >
-          <select
-            value={selectedMemberId}
-            onChange={(e) => setSelectedMemberId(e.target.value)}
-            style={{
-              padding: "10px",
-              borderRadius: "6px",
-              border: `1px solid ${theme.border}`,
-            }}
-          >
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-
-          <input
-            type="tel"
-            placeholder="M-Pesa Phone (e.g. 0712345678)"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value)}
-            autoComplete="tel"
-            aria-label="M-Pesa phone number"
-            required
-            style={{
-              padding: "10px",
-              borderRadius: "6px",
-              border: `1px solid ${theme.border}`,
-              minWidth: "220px",
-            }}
-          />
-
-          <input
-            type="number"
-            placeholder="Amount (KES)"
-            min="1"
-            max={selectedOutstanding}
-            step="1"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            required
-            style={{
-              padding: "10px",
-              borderRadius: "6px",
-              border: `1px solid ${theme.border}`,
-              width: "150px",
-            }}
-          />
-
-          <button
-            type="submit"
-            style={{
-              padding: "10px 20px",
-              borderRadius: "6px",
-              border: "none",
-              backgroundColor: "#2e7d32",
-              color: "#fff",
-              fontWeight: "bold",
-              cursor:
-                paying || selectedOutstanding === 0 ? "not-allowed" : "pointer",
-            }}
-            disabled={paying || selectedOutstanding === 0}
-          >
-            {paying
-              ? "WAITING FOR PAYMENT..."
-              : `PAY KES ${Number(amount || 0).toLocaleString()}`}
-          </button>
-          <span style={{ color: theme.muted, fontSize: "13px" }}>
-            KES {selectedOutstanding.toLocaleString()} remaining this cycle
-          </span>
-        </form>
-
-        <p style={{ color: theme.muted, fontSize: "12px", marginBottom: 0 }}>
-          Demo contributions are stored only in this browser session.
-        </p>
-      </div>
-
-      <div
-        style={{
-          background: theme.card,
-          border: `1px solid ${theme.border}`,
-          borderRadius: "8px",
-          padding: "20px",
-        }}
-      >
-        <h3 style={{ margin: "0 0 12px" }}>Recent contributions</h3>
-        {contributions.length === 0 ? (
-          <p style={{ color: theme.muted, margin: 0 }}>
-            No contributions recorded yet.
-          </p>
-        ) : (
-          contributions.map((contribution) => (
-            <div
-              key={contribution.id}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                gap: "16px",
-                padding: "12px 0",
-                borderBottom: `1px solid ${theme.border}`,
-              }}
-            >
-              <div>
-                <strong>{contribution.memberName}</strong>
-                <div
-                  style={{
-                    color: theme.muted,
-                    fontSize: "12px",
-                    marginTop: "4px",
+              {localDemoMode ? (
+                <Typography
+                  variant="body2"
+                  sx={{
+                    color: "warning.dark",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    whiteSpace: "nowrap",
+                    display: { xs: "none", sm: "block" },
                   }}
                 >
-                  Cycle {contribution.cycle} · Ref {contribution.reference} ·{" "}
-                  {contribution.time}
-                </div>
-              </div>
-              <strong>KES {contribution.amount.toLocaleString()}</strong>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
+                  LOCAL DEMO · NO PAYMENT PROCESSED
+                </Typography>
+              ) : (
+                paystackTestMode && (
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      color: "success.main",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      whiteSpace: "nowrap",
+                      display: { xs: "none", sm: "block" },
+                    }}
+                  >
+                    <Box component="span" sx={{ mr: 0.75 }}>
+                      ●
+                    </Box>
+                    PAYSTACK TEST MODE
+                  </Typography>
+                )
+              )}
+              <Tooltip title={`Switch to ${darkMode ? "light" : "dark"} mode`}>
+                <IconButton
+                  onClick={onToggleTheme}
+                  aria-label={`Switch to ${darkMode ? "light" : "dark"} mode`}
+                  size="small"
+                  sx={{ border: 1, borderColor: "divider" }}
+                >
+                  {darkMode ? (
+                    <LightModeOutlinedIcon fontSize="small" />
+                  ) : (
+                    <DarkModeOutlinedIcon fontSize="small" />
+                  )}
+                </IconButton>
+              </Tooltip>
+              <Button
+                startIcon={<LogoutOutlinedIcon />}
+                onClick={signOut}
+                disabled={logoutLoading}
+                aria-label="Sign out"
+                size="small"
+                sx={{ whiteSpace: "nowrap" }}
+              >
+                {logoutLoading ? "Signing out..." : "Sign out"}
+              </Button>
+            </Stack>
+          </Stack>
+
+          {notice && (
+            <Alert
+              severity={notice.type}
+              onClose={() => setNotice(null)}
+              role="status"
+            >
+              {notice.text}
+            </Alert>
+          )}
+
+          <SummaryCards
+            isAdmin={isAdmin}
+            memberCount={members.length}
+            confirmedTotal={totals.confirmed}
+            owedTotal={totals.owed}
+            myPaid={myPaid}
+            contributionAmount={contributionAmount}
+          />
+
+          {isAdmin ? (
+            <>
+              <PayoutCard
+                recipient={recipient}
+                ready={readyToPayout}
+                loading={payoutLoading}
+                demoMode={localDemoMode}
+                onPayOut={markCyclePaidOut}
+              />
+              {payingMember ? (
+                <PaystackPayment
+                  chamaId={activeChamaId}
+                  memberId={payingMember.id}
+                  memberName={payingMember.name}
+                  memberEmail={payingMember.email}
+                  members={members}
+                  selectedMemberId={payingMember.id}
+                  onSelectedMemberChange={setPayingMemberId}
+                  demoMode={localDemoMode}
+                  onDemoPayment={recordDemoPayment}
+                  cycle={cycle}
+                  amount={Math.max(
+                    0,
+                    contributionAmount - (paidByMember[payingMember.id] ?? 0),
+                  )}
+                  paid={
+                    (paidByMember[payingMember.id] ?? 0) >= contributionAmount
+                  }
+                />
+              ) : (
+                <Alert severity="info">
+                  Add a member before collecting contributions.
+                </Alert>
+              )}
+              <ContributionsPanel payments={payments} isAdmin />
+              <MembersPanel
+                members={members}
+                contributionAmount={contributionAmount}
+                paidByMember={paidByMember}
+                onAddMember={addMember}
+              />
+            </>
+          ) : (
+            <Stack spacing={2}>
+              {memberId && (
+                <PaystackPayment
+                  chamaId={activeChamaId}
+                  memberId={memberId}
+                  memberName={members[0]?.name}
+                  memberEmail={normalizedEmail}
+                  members={EMPTY_LIST}
+                  demoMode={localDemoMode}
+                  onDemoPayment={recordDemoPayment}
+                  cycle={cycle}
+                  amount={Math.max(0, contributionAmount - myPaid)}
+                  paid={myPaid >= contributionAmount}
+                />
+              )}
+              <ContributionsPanel payments={payments} isAdmin={false} />
+            </Stack>
+          )}
+        </Stack>
+      </Container>
+    </Box>
   );
 }

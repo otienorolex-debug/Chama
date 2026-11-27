@@ -15,31 +15,31 @@ export default function SummaryCards({
   const cards = isAdmin
     ? [
         {
-          label: "Total members",
-          value: String(memberCount).padStart(2, "0"),
-          note: "Building a little more, together",
+          label: "Members",
+          value: String(memberCount),
+          note: "In your savings group",
           Icon: GroupsOutlinedIcon,
         },
         {
           label: "Confirmed contributions",
-          value: `KES ${formatAmount(confirmedTotal)}`,
-          note: `${memberCount} group members in this cycle`,
+          value: formatAmount(confirmedTotal),
+          note: "KES collected this cycle",
           Icon: PaidOutlinedIcon,
         },
         {
           label: "Still to collect",
-          value: `KES ${formatAmount(owedTotal)}`,
+          value: formatAmount(owedTotal),
           note:
             owedTotal > 0
-              ? "Outstanding this cycle"
-              : "All contributions received",
+              ? "KES outstanding this cycle"
+              : "KES 0 remaining this cycle",
           Icon: PendingActionsOutlinedIcon,
         },
       ]
     : [
         {
           label: "Paid this cycle",
-          value: `KES ${formatAmount(myPaid)}`,
+          value: formatAmount(myPaid),
           note:
             myPaid >= contributionAmount
               ? "Contribution confirmed"
@@ -48,7 +48,7 @@ export default function SummaryCards({
         },
         {
           label: "Contribution due",
-          value: `KES ${formatAmount(contributionAmount)}`,
+          value: formatAmount(contributionAmount),
           note: "Your expected contribution",
           Icon: PendingActionsOutlinedIcon,
         },
@@ -73,65 +73,37 @@ export default function SummaryCards({
           key={label}
           variant="outlined"
           sx={{
-            minHeight: 146,
-            borderRadius: "11px",
+            minHeight: 120,
+            borderRadius: "6px",
             borderColor: "divider",
-            boxShadow: "0 2px 7px rgba(27, 58, 60, 0.025)",
+            boxShadow: "none",
           }}
         >
           <CardContent sx={{ p: "18px !important" }}>
-            <Stack
-              direction="row"
-              justifyContent="space-between"
-              alignItems="center"
-            >
-              <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+            <Stack direction="row" alignItems="center" spacing={0.75}>
+              <Typography color="text.secondary" sx={{ fontSize: 14 }}>
                 {label}
               </Typography>
-              <Box
-                sx={{
-                  width: 36,
-                  height: 36,
-                  display: "grid",
-                  placeItems: "center",
-                  borderRadius: "9px",
-                  bgcolor: label === "Still to collect" ? "#fff0ea" : "#edf5ef",
-                  color: label === "Still to collect" ? "#ed855d" : "#548675",
-                }}
-              >
-                <Icon sx={{ fontSize: 20 }} />
-              </Box>
+              <Icon sx={{ fontSize: 16, color: "primary.main" }} />
             </Stack>
             <Typography
               sx={{
-                mt: 1.2,
-                color: "text.primary",
-                fontSize: { xs: 24, sm: 26 },
-                fontWeight: 760,
-                letterSpacing: "-0.7px",
+                mt: 1.1,
+                color:
+                  label === "Confirmed contributions"
+                    ? "success.main"
+                    : "text.primary",
+                fontSize: { xs: 26, sm: 30 },
+                fontWeight: 700,
+                letterSpacing: "-0.5px",
                 lineHeight: 1.15,
               }}
             >
               {value}
             </Typography>
-            <Stack
-              direction="row"
-              alignItems="center"
-              spacing={0.6}
-              sx={{ mt: 1.4 }}
-            >
-              <Box
-                sx={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: "50%",
-                  bgcolor: "#77a38b",
-                }}
-              />
-              <Typography sx={{ color: "text.secondary", fontSize: 10 }}>
-                {note}
-              </Typography>
-            </Stack>
+            <Typography sx={{ color: "text.secondary", fontSize: 11, mt: 0.6 }}>
+              {note}
+            </Typography>
           </CardContent>
         </Card>
       ))}

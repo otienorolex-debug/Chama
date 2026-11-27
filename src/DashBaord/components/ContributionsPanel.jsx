@@ -11,6 +11,7 @@ import { formatAmount } from "../formatAmount";
 
 const formatDate = (timestamp, transTime) => {
   if (timestamp?.toDate) return timestamp.toDate().toLocaleString();
+  if (timestamp instanceof Date) return timestamp.toLocaleString();
   if (/^\d{14}$/.test(transTime ?? "")) {
     const [year, month, day, hour, minute, second] = [
       transTime.slice(0, 4),
@@ -34,6 +35,9 @@ const formatDate = (timestamp, transTime) => {
 };
 
 function PaymentRow({ payment, showMember }) {
+  const memberName =
+    payment.memberName || (showMember ? "Unmatched member" : "Your payment");
+
   return (
     <Stack
       alignItems={{ xs: "flex-start", sm: "center" }}
@@ -43,14 +47,13 @@ function PaymentRow({ payment, showMember }) {
       sx={{ py: 1.5, gap: 1 }}
     >
       <Stack spacing={0.25}>
-        <Typography fontWeight={600}>
-          {showMember
-            ? payment.memberName || "Unmatched member"
-            : "Your payment"}
+        <Typography fontWeight={600}>{memberName}</Typography>
+        <Typography variant="body2" color="text.secondary">
+          Phone {payment.phoneNumber || "Not provided"} · Ref{" "}
+          {payment.reference || "Not provided"}
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          Receipt {payment.receipt || payment.id} · Ref{" "}
-          {payment.reference || "Not provided"} ·{" "}
+          Receipt {payment.receipt || payment.id} ·{" "}
           {formatDate(payment.receivedAt, payment.transTime)}
         </Typography>
       </Stack>
@@ -81,7 +84,7 @@ export default function ContributionsPanel({
     <Stack spacing={2}>
       <Paper
         variant="outlined"
-        sx={{ p: 2.5, borderColor: "divider", borderRadius: "11px" }}
+        sx={{ p: 2.5, borderColor: "divider", borderRadius: "6px" }}
       >
         <Stack
           direction="row"
@@ -100,7 +103,9 @@ export default function ContributionsPanel({
           <Chip
             label={payments.length}
             size="small"
-            sx={{ bgcolor: "#edf5ef", color: "#548675", fontSize: 10 }}
+            color="primary"
+            variant="outlined"
+            sx={{ fontSize: 10 }}
           />
         </Stack>
         {payments.length ? (

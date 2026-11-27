@@ -50,17 +50,33 @@ export default function App() {
   const theme = createTheme({
     palette: {
       mode: darkMode ? "dark" : "light",
-      primary: { main: "#206a65" },
-      secondary: { main: "#ef6e50" },
+      primary: { main: "#2679d2" },
+      secondary: { main: "#32813c" },
+      success: { main: "#32813c" },
       background: {
-        default: darkMode ? "#142022" : "#f5f8f7",
-        paper: darkMode ? "#1b2b2e" : "#ffffff",
+        default: darkMode ? "#171b22" : "#f7f8fa",
+        paper: darkMode ? "#222832" : "#ffffff",
       },
+      text: darkMode
+        ? { primary: "#f3f4f6", secondary: "#b1bac6" }
+        : { primary: "#15191f", secondary: "#5c6572" },
     },
     typography: {
-      fontFamily: '"Inter", "Segoe UI", Arial, sans-serif',
+      fontFamily: '"Arial", "Segoe UI", sans-serif',
     },
-    shape: { borderRadius: 10 },
+    shape: { borderRadius: 6 },
+    components: {
+      MuiButton: {
+        styleOverrides: {
+          root: { borderRadius: 6, fontWeight: 700 },
+        },
+      },
+      MuiOutlinedInput: {
+        styleOverrides: {
+          root: { borderRadius: 6 },
+        },
+      },
+    },
   });
 
   return (

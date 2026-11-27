@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { getApp, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
@@ -11,6 +11,7 @@ initializeApp();
 
 const REGION = "us-central1";
 const db = getFirestore();
+const PAYSTACK_SECRET_KEY = defineSecret("PAYSTACK_SECRET_KEY");
 
 // Keep Daraja credentials in Firebase Secret Manager, not in source or browser code.
 const DARAJA_CONSUMER_KEY = defineSecret("DARAJA_CONSUMER_KEY");
@@ -270,6 +271,286 @@ export const createPaymentReference = onCall(
     });
 
     return { reference };
+  },
+);
+
+export const createPaystackPaymentIntent = onCall(
+  { region: REGION },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Sign in before starting a payment.",
+      );
+    }
+
+    const { chamaId, memberId, cycle, phone } = request.data ?? {};
+    const phoneNumber = String(phone ?? "").replace(/\D/g, "");
+    if (
+      !isSafeDocumentId(chamaId) ||
+      !isSafeDocumentId(memberId) ||
+      !Number.isSafeInteger(Number(cycle)) ||
+      Number(cycle) < 1 ||
+      !/^254[17]\d{8}$/.test(phoneNumber)
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Provide valid chama, member, cycle, and Kenyan phone values.",
+      );
+    }
+
+    const chamaRef = db.collection("chamas").doc(chamaId);
+    const memberRef = chamaRef.collection("members").doc(memberId);
+    const [chamaSnapshot, memberSnapshot] = await Promise.all([
+      chamaRef.get(),
+      memberRef.get(),
+    ]);
+    if (!chamaSnapshot.exists || !memberSnapshot.exists) {
+      throw new HttpsError("not-found", "Chama member was not found.");
+    }
+
+    const chama = chamaSnapshot.data();
+    const member = memberSnapshot.data();
+    const signedInEmail = String(request.auth.token.email ?? "")
+      .trim()
+      .toLowerCase();
+    if (
+      chama.adminUid !== request.auth.uid &&
+      String(member.email ?? "")
+        .trim()
+        .toLowerCase() !== signedInEmail
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        "You can only pay for your own member account.",
+      );
+    }
+
+    const currentCycle = Number(chama.currentCycle);
+    const contributionAmount = Number(chama.contributionAmount);
+    if (
+      Number(cycle) !== currentCycle ||
+      !Number.isFinite(contributionAmount) ||
+      contributionAmount <= 0 ||
+      !Number.isSafeInteger(Math.round(contributionAmount * 100))
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The chama cycle or contribution amount is not valid.",
+      );
+    }
+
+    const priorPayments = await chamaRef
+      .collection("payments")
+      .where("memberId", "==", memberId)
+      .get();
+    const paidThisCycle = priorPayments.docs.reduce((total, paymentDoc) => {
+      const payment = paymentDoc.data();
+      return payment.status === "confirmed" &&
+        Number(payment.cycle) === currentCycle
+        ? total + Number(payment.amount)
+        : total;
+    }, 0);
+    const expectedAmount = Math.max(0, contributionAmount - paidThisCycle);
+    if (expectedAmount <= 0) {
+      throw new HttpsError(
+        "already-exists",
+        "This cycle's contribution has already been paid.",
+      );
+    }
+
+    const reference = `CHAMA-${randomUUID().toUpperCase()}`;
+    await db
+      .collection("paymentReferences")
+      .doc(reference)
+      .create({
+        provider: "paystack",
+        chamaId,
+        memberId,
+        memberEmail: String(member.email).trim().toLowerCase(),
+        memberName: member.name,
+        phoneNumber,
+        adminUid: chama.adminUid,
+        cycle: currentCycle,
+        expectedAmount,
+        status: "pending",
+        createdBy: request.auth.uid,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+    return { reference, amount: expectedAmount };
+  },
+);
+
+export const verifyPaystackPayment = onCall(
+  { region: REGION, secrets: [PAYSTACK_SECRET_KEY] },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Sign in before verifying a payment.",
+      );
+    }
+
+    const reference = String(request.data?.reference ?? "");
+    if (!/^CHAMA-[0-9A-F-]{36}$/.test(reference)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "A valid payment reference is required.",
+      );
+    }
+
+    const intentRef = db.collection("paymentReferences").doc(reference);
+    const intentSnapshot = await intentRef.get();
+    if (!intentSnapshot.exists) {
+      throw new HttpsError("not-found", "Payment reference was not found.");
+    }
+    const intent = intentSnapshot.data();
+    if (intent.provider !== "paystack") {
+      throw new HttpsError(
+        "failed-precondition",
+        "This reference is not a Paystack payment.",
+      );
+    }
+    const memberName = String(intent.memberName ?? "");
+    const phoneNumber = String(intent.phoneNumber ?? "");
+    if (
+      request.auth.uid !== intent.createdBy &&
+      request.auth.uid !== intent.adminUid
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        "You cannot verify this payment.",
+      );
+    }
+    if (intent.status === "paid") {
+      return {
+        verified: true,
+        alreadyVerified: true,
+        memberName,
+        phoneNumber,
+        reference,
+      };
+    }
+    if (intent.status !== "pending") {
+      throw new HttpsError(
+        "failed-precondition",
+        "This payment is no longer pending.",
+      );
+    }
+
+    let response;
+    try {
+      response = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${PAYSTACK_SECRET_KEY.value()}`,
+          },
+        },
+      );
+    } catch (error) {
+      logger.error("Paystack payment verification request failed.", error);
+      throw new HttpsError(
+        "unavailable",
+        "Could not contact Paystack to verify this payment.",
+      );
+    }
+
+    let result;
+    try {
+      result = await response.json();
+    } catch (error) {
+      logger.error(
+        "Paystack returned an invalid verification response.",
+        error,
+      );
+      throw new HttpsError(
+        "unavailable",
+        "Paystack returned an invalid verification response.",
+      );
+    }
+
+    const transaction = result?.data;
+    const expectedKobo = Math.round(Number(intent.expectedAmount) * 100);
+    const customerEmail = String(transaction?.customer?.email ?? "")
+      .trim()
+      .toLowerCase();
+    if (
+      !response.ok ||
+      result?.status !== true ||
+      transaction?.status !== "success" ||
+      transaction?.reference !== reference ||
+      transaction?.currency !== "KES" ||
+      Number(transaction?.amount) !== expectedKobo ||
+      customerEmail !== intent.memberEmail
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Paystack has not confirmed the expected payment.",
+      );
+    }
+
+    const paymentRef = db
+      .collection("chamas")
+      .doc(intent.chamaId)
+      .collection("payments")
+      .doc(reference);
+    let alreadyVerified = false;
+    await db.runTransaction(async (firestoreTransaction) => {
+      const [latestIntent, existingPayment] = await Promise.all([
+        firestoreTransaction.get(intentRef),
+        firestoreTransaction.get(paymentRef),
+      ]);
+      if (!latestIntent.exists) {
+        throw new HttpsError("not-found", "Payment reference was not found.");
+      }
+
+      const latestIntentData = latestIntent.data();
+      if (latestIntentData.status === "paid") {
+        alreadyVerified = true;
+        return;
+      }
+      if (latestIntentData.status !== "pending") {
+        throw new HttpsError(
+          "failed-precondition",
+          "This payment is no longer pending.",
+        );
+      }
+      if (existingPayment.exists) {
+        throw new HttpsError(
+          "already-exists",
+          "A payment with this reference has already been recorded.",
+        );
+      }
+
+      firestoreTransaction.create(paymentRef, {
+        receipt: String(transaction.id),
+        reference,
+        amount: Number(intent.expectedAmount),
+        memberId: intent.memberId,
+        memberEmail: intent.memberEmail,
+        memberName,
+        phoneNumber,
+        cycle: Number(intent.cycle),
+        status: "confirmed",
+        source: "paystack",
+        receivedAt: FieldValue.serverTimestamp(),
+      });
+      firestoreTransaction.update(intentRef, {
+        status: "paid",
+        receipt: String(transaction.id),
+        paidAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    return {
+      verified: true,
+      alreadyVerified,
+      memberName,
+      phoneNumber,
+      reference,
+    };
   },
 );
 

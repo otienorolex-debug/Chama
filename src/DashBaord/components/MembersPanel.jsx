@@ -36,7 +36,7 @@ export default function MembersPanel({
   return (
     <Paper
       variant="outlined"
-      sx={{ p: 2.5, borderColor: "divider", borderRadius: "11px" }}
+      sx={{ p: 2.5, borderColor: "divider", borderRadius: "6px" }}
     >
       <Stack
         direction="row"
@@ -122,8 +122,8 @@ export default function MembersPanel({
                     sx={{
                       width: 34,
                       height: 34,
-                      bgcolor: "#eaf3ed",
-                      color: "#518273",
+                      bgcolor: "success.light",
+                      color: "success.dark",
                       fontSize: 12,
                       fontWeight: 700,
                     }}

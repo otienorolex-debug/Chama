@@ -8,7 +8,8 @@
     "build": "vite build",
     "format": "prettier --write \"src/**/*.{js,jsx,css}\" \"*.{js,json,html,md}\"",
     "format:check": "prettier --check \"src/**/*.{js,jsx,css}\" \"*.{js,json,html,md}\"",
-    "lint": "eslint .",
+    "lint": "eslint src",
+    "test": "node --test src/**/*.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
