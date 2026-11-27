@@ -1,37 +1,60 @@
-# React + Vite
+# ChamaTrack
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+ChamaTrack is a responsive chama contribution tracker built with React, Vite,
+Material UI, and Tailwind CSS. Its dashboard reads chama, member, and payment
+data from Firestore in real time. Firebase Authentication supports email and
+password accounts and Google sign-in.
 
-## Figma prototype
+## Features
 
-[View the ChamaTrack Figma prototype](https://www.figma.com/proto/O3a0oW269dtNRNA4SgeUcQ/ChamaTrack?node-id=3-2&p=f&t=dPWLpNA90cTK35f8-1&scaling=min-zoom&content-scaling=fixed&page-id=0%3A1)
+- Protected dashboard with Firebase authentication.
+- Firestore-backed chama setup and member management.
+- Live contribution summaries and payout readiness.
+- Paystack checkout with server-side transaction verification.
+- Transaction-protected cycle payouts.
+- Responsive layouts, dark mode, loading states, and error feedback.
 
-## Presentation slides
+The Figma prototype is available
+[here](https://www.figma.com/proto/O3a0oW269dtNRNA4SgeUcQ/ChamaTrack?node-id=3-2&p=f&t=dPWLpNA90cTK35f8-1&scaling=min-zoom&content-scaling=fixed&page-id=0%3A1).
 
-[View the ChamaTrack presentation](https://docs.google.com/presentation/d/1syqCLdpbntKbNDEiVIMVthocxpWzrmstAFTAmvKnRXg/edit?usp=sharing)
+## Run locally
 
-## Paystack demo setup
-
-Create a root-level `.env.local` file and add your Paystack public test key:
-
-```env
-VITE_PAYSTACK_PUBLIC_KEY=pk_test_your-key
+```sh
+npm ci
+npm run dev
 ```
 
-Restart the Vite server after changing environment variables. Never put a
-Paystack secret key in this frontend app. The dashboard keeps demo contribution
-totals in browser memory; payment callbacks are not server-side verification and
-must not be used to confirm real payments.
+Set `VITE_PAYSTACK_PUBLIC_KEY` in `.env.local` using the public key from your
+Paystack dashboard. A starter file is available at `.env.example`. The browser
+key must be a public/test key; never put a Paystack secret key in frontend code.
+Local Vite development uses a clearly labeled, in-memory demo payment instead:
+it does not call Paystack or write payment data to Firebase. Production builds
+use the real Paystack flow and require deployed Firebase Functions.
 
-Currently, two official plugins are available:
+Configure Firebase Authentication (Email/Password and Google), Firestore, and
+deploy the Firestore security rules for the Firebase project configured in
+`src/Firebase.js`. The Firebase web-app configuration is public client
+configuration; never put service-account credentials or private keys in
+browser code.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Store `PAYSTACK_SECRET_KEY` in Firebase Functions Secret Manager and deploy the
+payment callables as described in [functions/README.md](./functions/README.md).
 
-## React Compiler
+## Quality checks
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+```sh
+npm test
+npm run lint
+npm run build
+```
 
-## Expanding the ESLint configuration
+GitHub Actions runs these checks for pushes to `main` and pull requests.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Deployment
+
+The repository includes Vercel SPA routing configuration in `vercel.json` and
+Firebase deployment configuration in `firebase.json`. Deploy the frontend to
+Vercel (or another static host) and deploy Firestore rules and Firebase
+Functions using the Firebase CLI. Keep payment-provider secrets in Firebase
+Secret Manager; do not commit local environment files or production secrets.
+# Chama
